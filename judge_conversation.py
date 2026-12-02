@@ -149,7 +149,7 @@ def transcript(messages: list[dict], notes: dict[str, str] | None = None) -> str
 
 
 def judge_once(
-    muffin: Muffin, messages: list[dict], temperature: float
+    muffin: Muffin, messages: list[dict], temperature: float, max_tokens: int = 1600
 ) -> dict:
     judge_messages = [
         {"role": "system", "content": PROMPT},
@@ -163,9 +163,10 @@ def judge_once(
         raw = muffin.llm.chat(
             judge_messages,
             temperature=temperature,
-            max_tokens=900,
+            max_tokens=max_tokens,
             session_id="muffin-judge",
-            timeout=45,
+            stop=[],
+            timeout=90,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"primary judge failed: {exc}", file=sys.stderr)
@@ -173,7 +174,7 @@ def judge_once(
         raw = muffin._fallback_chat(
             judge_messages,
             temperature=temperature,
-            max_tokens=900,
+            max_tokens=max_tokens,
             session_id="muffin-judge",
         )
 
@@ -336,10 +337,34 @@ def main() -> None:
     parser.add_argument("--messages", type=int, default=20)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--temperature", type=float, default=0.3)
+    parser.add_argument(
+        "--model", help="override the judge model (default: bot primary)"
+    )
+    parser.add_argument("--base-url", help="override the judge base URL")
+    parser.add_argument("--api-key", help="override the judge API key")
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=1600,
+        help="token room per judge answer (reasoning models need more)",
+    )
     args = parser.parse_args()
 
     load_dotenv(ROOT / ".env", override=True)
     env = dict(os.environ)
+    if args.model:
+        env["LLM_MODEL"] = args.model
+    if args.base_url:
+        env["LLM_BASE_URL"] = args.base_url
+    if args.api_key:
+        env["LLM_API_KEY"] = args.api_key
+    elif args.base_url and "openrouter.ai" in args.base_url:
+        env["LLM_API_KEY"] = env.get("OPENROUTER_API_KEY", "")
+    if args.model or args.base_url:
+        # A judge override must not silently route through the bot's
+        # production fallback chain; score with exactly what was asked for.
+        for prefix in ("FALLBACK", "FALLBACK2", "FALLBACK3", "FALLBACK4"):
+            env[f"{prefix}_BASE_URL"] = ""
     history = HistoryStore(ROOT / "data" / "history.json")
     messages = history.get(args.chat)[-args.messages :]
     if not messages:
@@ -349,7 +374,9 @@ def main() -> None:
     runs: list[dict] = []
     for index in range(max(1, args.runs)):
         try:
-            runs.append(judge_once(muffin, messages, args.temperature))
+            runs.append(
+                judge_once(muffin, messages, args.temperature, args.max_tokens)
+            )
         except ValueError as exc:
             print(f"run {index + 1} failed: {exc}", file=sys.stderr)
     if not runs:

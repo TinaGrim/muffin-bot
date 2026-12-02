@@ -26,7 +26,7 @@ MORNING = ["Morning bong", "Bart bong", "Tngaii nih tv na?"]
 BREAKFAST = ["Nham bay prek nv", "Nham bay nv?", "Nham hz?"]
 LUNCH = ["Nham bay nv?", "Nham ey bong", "Nham hz?"]
 DINNER = ["Nham bay nv?", "Nham hz?", "Nham ey?"]
-DAY = ["Bong tv na?", "Hoy", "Bong?", "Kit bong"]
+DAY = ["Bong tv na?", "Hoy", "Bong?", "Kit bong", "Tvr ey ng?", "Nv ler", "Mean ey men?"]
 NIGHT = ["Bong?", "Kit bong", "Ort reply teh"]
 GENERIC = re.compile(
     r"^(bong\?|hoy|hmm|kit bong|ort reply teh\??|tv na\??)$", re.I
@@ -48,6 +48,9 @@ class ChatState:
     sent_day: str = ""
     sent_today: list[str] = field(default_factory=list)
     sent_timestamps: dict[str, float] = field(default_factory=dict)
+    # Cross-day memory of the last lines she started with, so "Bong tv na?"
+    # does not come back every afternoon.
+    recent: dict[str, float] = field(default_factory=dict)
 
 
 class ChatRegistry:
@@ -139,6 +142,11 @@ class ChatRegistry:
                 del state.sent_today[:-20]
             if key:
                 state.sent_timestamps[key] = now
+                state.recent[key] = now
+                if len(state.recent) > 40:
+                    oldest = sorted(state.recent, key=state.recent.get)[: len(state.recent) - 40]
+                    for stale in oldest:
+                        state.recent.pop(stale, None)
             self._save()
 
     @staticmethod
@@ -324,21 +332,20 @@ class Proactive(threading.Thread):
         return DAY
 
     def _pick_fresh(self, chat_id: int, pool: list[str]) -> str:
-        """Prefer a line that has not gone out today, or was sent longest ago."""
+        """Prefer a line that has not gone out recently, across days too."""
         with self.registry.lock:
             state = self.registry.chats.get(str(chat_id), ChatState())
         now = time.time()
-        today = datetime.now().date().isoformat()
 
         scored: list[tuple[float, str]] = []
         for line in pool:
             key = self.registry._key(line)
-            if key and state.sent_day == today and key in state.sent_timestamps:
-                age = now - state.sent_timestamps[key]
-                # Prefer older lines (higher score = older)
-                score = age / 3600.0  # hours since sent
+            last_sent = state.recent.get(key) if key else None
+            if last_sent:
+                # Prefer older lines (higher score = older), across days too.
+                score = min(now - last_sent, 990.0) / 3600.0 * 24
             else:
-                # Never sent today = highest score
+                # Never sent = highest score
                 score = 999.0
             # Small penalty if it matches last_text exactly
             if line.strip() == state.last_text:

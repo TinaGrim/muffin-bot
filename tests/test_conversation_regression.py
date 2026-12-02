@@ -5,6 +5,7 @@ must not trap itself in a grudge, ignore a content message, or keep texting.
 """
 
 import sys
+import types
 from datetime import datetime
 from pathlib import Path
 
@@ -420,6 +421,35 @@ def test_safe_fallback_skips_romantic_archive_line_while_angry(
 
     assert "kiss" not in reply.lower()
     assert reply == "Ort mean ey"
+
+
+def test_reply_never_accuses_bong_of_ignoring_a_live_message():
+    from muffin import reply_safe
+
+    # These are fine when she starts the chat, never as an answer.
+    for line in ("Bong ort reply oun", "Ort reply teh?", "Bong tv na?", "Bong?"):
+        assert not reply_safe(line)
+    for line in ("Ort", "Hmm", "Ort mean ey", "Kit bong"):
+        assert reply_safe(line)
+
+
+def test_junk_reply_rejects_meta_error_text():
+    from muffin import junk_reply
+
+    assert junk_reply("Fighting The error is still remain")
+    assert junk_reply("As an AI I cannot do that")
+    assert not junk_reply("Nham bay nv")
+
+
+def test_proactive_freshness_survives_the_day_boundary(tmp_path):
+    registry = ChatRegistry(tmp_path / "proactive.json", 3, 5)
+    registry.mark_proactive(4096, "Bong tv na?", kind="question")
+    state = registry.chats["4096"]
+    # Pretend it was sent two days ago: it must still rank below a new line.
+    state.recent[registry._key("Bong tv na?")] -= 2 * 24 * 3600
+    picker = types.SimpleNamespace(registry=registry)
+    fresh = Proactive._pick_fresh(picker, 4096, ["Bong tv na?", "Nv ler"])
+    assert fresh == "Nv ler"
 
 
 def test_one_pamper_clears_a_small_remaining_grudge(tmp_path, retriever):

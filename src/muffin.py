@@ -271,6 +271,14 @@ EXPLAIN_LINES = [
 COLD_LINE = re.compile(
     r"^(hoy|bong\?|hmm|kit bong|ort reply teh\?|ort|ng)\s*[.!?]*$", re.I
 )
+# These only make sense when she starts the conversation. Sent as a direct
+# answer they contradict Bong, who has just written to her.
+START_ONLY = re.compile(r"\b(ort reply|reply oun|bong tv na)\b|^bong\?*$", re.I)
+
+
+def reply_safe(line: str) -> bool:
+    """A cold/explaining line that does not accuse Bong of ignoring a live message."""
+    return bool(line) and not START_ONLY.search(line)
 
 
 def trim_repeats(text: str, keep: int = 3) -> str:
@@ -516,6 +524,12 @@ def junk_reply(text: str) -> bool:
         return True
     if PROFANE.search(text):
         return True
+    if re.search(
+        r"\b(the error|error is still|as an ai|i cannot|i can't help|how can i help)\b",
+        text,
+        re.I,
+    ):
+        return True
     return False
 
 
@@ -685,6 +699,11 @@ class LLM:
                     # bot recovers on its own when the quota comes back.
                     cooldown = _retry_after_seconds(exc.response) or 900.0
                     self._cooldown_until = time.time() + min(cooldown, 3600.0)
+                    break
+                if exc.response.status_code in (401, 403):
+                    # Bad key or an inactive plan: retrying every message just
+                    # adds latency. Re-check in an hour.
+                    self._cooldown_until = time.time() + 3600.0
                     break
             except Exception as exc:  # noqa: BLE001 - report a useful message
                 last_error = exc
@@ -2015,7 +2034,7 @@ class Muffin:
 
         # While the grudge is active she is cold sometimes, not every turn.
         if mood.upset:
-            lines = UPSET_LINES.get(mood.upset, UPSET_LINES["ignored"])
+            lines = [line for line in UPSET_LINES.get(mood.upset, UPSET_LINES["ignored"]) if reply_safe(line)] or ["Ort", "Hmm"]
             last = next(
                 (m["content"] for m in reversed(chat.history) if m["role"] == "assistant"),
                 "",
@@ -2027,9 +2046,9 @@ class Muffin:
                         (
                             line
                             for line in EXPLAIN_LINES
-                            if normalize(line) != normalize(last)
+                            if reply_safe(line) and normalize(line) != normalize(last)
                         ),
-                        EXPLAIN_LINES[0],
+                        "Ort mean ey",
                     )
                 else:
                     reply = self._cold_reply(text, last, lines)
